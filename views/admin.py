@@ -410,7 +410,7 @@ def manajemen_jadwal():
 
                     
                     if cols[8].button(
-                        "🗑️ Hapus",
+                        "Hapus",
                         key=f"hapus_jadwal_{idx}",
                         help="Hapus jadwal pada baris ini",
                         use_container_width=True
@@ -783,6 +783,192 @@ def _baca_import(file, jenis):
     return rows, []
 
 
+def _validasi_data(df, jenis):
+    """Cek kolom wajib, angka, dan data ganda. Kembalikan daftar error."""
+    cfg = KONFIG_DATA[jenis]
+    err = []
+    for no, (_, r) in enumerate(df.iterrows(), start=1):
+        nama = r.get("nama", "") or f"baris {no}"
+        for k in cfg["wajib"]:
+            if not str(r[k]).strip():
+                err.append(f"{nama}: kolom {cfg['kolom'][k]} kosong.")
+        for k in cfg["angka"]:
+            v = str(r[k]).strip()
+            if v and not v.isdigit():
+                err.append(f"{nama}: {cfg['kolom'][k]} harus berupa angka.")
+    for k in cfg["unik"]:
+        isi = df[k][df[k].astype(str).str.strip() != ""].astype(str)
+        dobel = isi[isi.duplicated()].unique()
+        if len(dobel):
+            err.append(f"{cfg['kolom'][k]} ganda: {', '.join(list(dobel)[:5])}")
+    return err
+
+
+def _kode_guru_dipakai():
+    """Kode guru yang masih dipakai di jadwal atau penugasan."""
+    data = st.session_state.data
+    dipakai = {_kode_str(r.get("kode")) for r in data.get("jadwal", [])}
+    dipakai |= {
+        _kode_str(p.get("kode"))
+        for p in (data.get("master", {}).get("penugasan") or [])
+    }
+    return dipakai
+
+
+def _filter_data(df, jenis):
+    """Tampilkan filter dan kembalikan data yang sudah difilter."""
+    if jenis == "siswa":
+        c1, c2 = st.columns([1, 2])
+        kelas_opsi = ["Semua"] + sorted(
+            {k for k in df["kelas"] if str(k).strip()}, key=urut_kelas
+        )
+        key_kelas = "filter_kelas_data_siswa"
+        if st.session_state.get(key_kelas, "Semua") not in kelas_opsi:
+            st.session_state[key_kelas] = "Semua"
+        pilih_kelas = c1.selectbox("Filter kelas", kelas_opsi, key=key_kelas)
+        if pilih_kelas != "Semua":
+            df = df[df["kelas"] == pilih_kelas]
+        cari = c2.text_input(
+            "Cari nama atau NISN", placeholder="Ketik nama atau NISN",
+            key="cari_data_siswa"
+        )
+        kolom_cari = ["nama", "nisn"]
+    else:
+        cari = st.text_input(
+            "Cari nama, NIP, atau kode guru",
+            placeholder="Ketik nama, NIP, atau kode", key="cari_data_guru"
+        )
+        kolom_cari = ["nama", "nip", "kode"]
+
+    cari = cari.strip().lower()
+    if cari:
+        cocok = pd.Series(False, index=df.index)
+        for k in kolom_cari:
+            cocok |= df[k].astype(str).str.lower().str.contains(cari, regex=False)
+        df = df[cocok]
+    return df
+
+
+def _mode_edit(df_all, df_f, jenis):
+    """Tabel yang bisa diubah per baris, dengan kolom Hapus."""
+    cfg = KONFIG_DATA[jenis]
+    key_edit = f"mode_edit_{jenis}"
+    key_ver_edit = f"ver_edit_{jenis}"
+    st.session_state.setdefault(key_ver_edit, 0)
+
+    kolom_kunci = "NISN" if jenis == "siswa" else "Kode"
+    st.caption(
+        ""
+    )
+
+    if df_f.empty:
+        st.info("Tidak ada data yang cocok dengan filter.")
+        return
+
+    tabel = df_f.rename(columns=cfg["kolom"]).copy()
+    tabel.insert(0, "Hapus", False)
+
+    column_config = {
+        "Hapus": st.column_config.CheckboxColumn("Hapus", default=False, width="small"),
+    }
+    if jenis == "siswa":
+        kelas_master = list(st.session_state.data.get("master", {}).get("kelas") or [])
+        if kelas_master:
+            column_config["Kelas"] = st.column_config.SelectboxColumn(
+                "Kelas", options=kelas_master, required=True
+            )
+
+    edited = st.data_editor(
+        tabel,
+ 
+        key=f"editor_{jenis}_{st.session_state[key_ver_edit]}_{hash(tuple(df_f.index))}",
+        hide_index=True,
+        use_container_width=True,
+        num_rows="fixed",
+        disabled=[kolom_kunci],
+        column_config=column_config,
+    )
+
+    hapus = edited["Hapus"].fillna(False).astype(bool)
+    diubah = []
+    for idx, r in edited.iterrows():
+        if hapus[idx]:
+            continue
+        for k, lab in cfg["kolom"].items():
+            nilai = "" if pd.isna(r[lab]) else str(r[lab]).strip()
+            if nilai != str(df_all.at[idx, k]):
+                diubah.append(idx)
+                break
+    n_hapus = int(hapus.sum())
+
+    st.caption(f"{len(diubah)} baris diubah, {n_hapus} baris akan dihapus.")
+
+    b1, b2, _ = st.columns([1.3, 1, 3])
+    simpan = b1.button(
+        "Hapus", type="primary", use_container_width=True,
+        disabled=not (diubah or n_hapus), key=f"simpan_edit_{jenis}"
+    )
+    batal = b2.button("Batal", use_container_width=True, key=f"batal_edit_{jenis}")
+
+    if batal:
+        st.session_state[key_edit] = False
+        st.session_state[key_ver_edit] += 1
+        st.rerun()
+
+    if not simpan:
+        return
+
+    baru = df_all.copy()
+    for idx, r in edited.iterrows():
+        for k, lab in cfg["kolom"].items():
+            baru.at[idx, k] = "" if pd.isna(r[lab]) else str(r[lab]).strip()
+    idx_hapus = edited.index[hapus.values]
+    dihapus = baru.loc[idx_hapus]
+    baru = baru.drop(index=idx_hapus)
+
+    err = _validasi_data(baru, jenis)
+
+    if jenis == "guru" and n_hapus:
+        dipakai = _kode_guru_dipakai()
+        masih = [
+            f"{r['nama']} (kode {r['kode']})"
+            for _, r in dihapus.iterrows() if _kode_str(r["kode"]) in dipakai
+        ]
+        if masih:
+            err.append(
+                "Guru berikut masih punya jadwal atau penugasan, hapus dulu di menu "
+                "Penugasan/Manajemen Jadwal: " + ", ".join(masih)
+            )
+
+    if err:
+        st.error(
+            "Perubahan tidak disimpan:\n\n"
+            + "\n".join(f"- {e}" for e in err[:10])
+        )
+        return
+
+    rows = baru.to_dict("records")
+    if jenis == "guru":
+        for r in rows:
+            r["kode"] = int(r["kode"])
+
+    try:
+        with st.spinner(f"Menyimpan {cfg['judul']}..."):
+            simpan_data(jenis, rows)
+    except Exception as e:
+        st.error(f"Gagal menyimpan ke server: {e}")
+        return
+
+    if jenis == "guru":
+        st.session_state.pop("data", None)   
+    else:
+        st.session_state.data[jenis] = rows
+    st.session_state[key_edit] = False
+    st.session_state[key_ver_edit] += 1
+    st.toast(f"{cfg['judul']} disimpan: {len(diubah)} diubah, {n_hapus} dihapus.")
+    st.rerun()
+
+
 def _bagian_data(jenis):
     cfg = KONFIG_DATA[jenis]
     kunci = list(cfg["kolom"].keys())
@@ -790,49 +976,77 @@ def _bagian_data(jenis):
 
     key_hal = f"hal_data_{jenis}"
     key_ver = f"ver_upload_{jenis}"
+    key_edit = f"mode_edit_{jenis}"
     st.session_state.setdefault(key_hal, 1)
     st.session_state.setdefault(key_ver, 0)
+    st.session_state.setdefault(key_edit, False)
 
     rows = st.session_state.data.get(jenis, [])
-    df = pd.DataFrame(rows)
+    df_all = pd.DataFrame(rows)
     for k in kunci:
-        if k not in df.columns:
-            df[k] = ""
-    df = df[kunci].rename(columns=cfg["kolom"])
-
-    total = len(df)
-    jumlah_halaman = max(1, -(-total // DATA_PER_HALAMAN))
-    st.session_state[key_hal] = min(max(1, st.session_state[key_hal]), jumlah_halaman)
-    hal = st.session_state[key_hal]
+        if k not in df_all.columns:
+            df_all[k] = ""
+    df_all = df_all[kunci].fillna("").astype(str).reset_index(drop=True)
 
     with st.container(border=True, key=f"card_data_{jenis}"):
-        st.markdown(f"### {cfg['judul']}")
+        judul_col, edit_col = st.columns([4, 1])
+        judul_col.markdown(f"### {cfg['judul']}")
+        mode_edit = st.session_state[key_edit]
+        if edit_col.button(
+            "✖ Tutup edit" if mode_edit else "Edit",
+            key=f"toggle_edit_{jenis}", use_container_width=True,
+            disabled=df_all.empty
+        ):
+            st.session_state[key_edit] = not mode_edit
+            st.rerun()
 
-        if total == 0:
+        if df_all.empty:
             st.info("Belum ada data.")
+            df_f = df_all
         else:
-            awal = (hal - 1) * DATA_PER_HALAMAN
-            tampil = df.iloc[awal:awal + DATA_PER_HALAMAN].copy()
-            tampil.insert(0, "No", range(awal + 1, awal + len(tampil) + 1))
-            st.dataframe(tampil, use_container_width=True, hide_index=True)
+            df_f = _filter_data(df_all, jenis)
 
-            p1, p2, p3 = st.columns([1, 2, 1])
-            p1.button(
-                "‹ Sebelumnya", key=f"prev_{jenis}",
-                disabled=hal <= 1, use_container_width=True,
-                on_click=_ganti_halaman, args=(key_hal, -1)
-            )
-            p2.markdown(
-                f"<div style='text-align:center;padding-top:.45rem;'>"
-                f"Halaman {hal} dari {jumlah_halaman} "
-                f"({total} data)</div>",
-                unsafe_allow_html=True
-            )
-            p3.button(
-                "Berikutnya ›", key=f"next_{jenis}",
-                disabled=hal >= jumlah_halaman, use_container_width=True,
-                on_click=_ganti_halaman, args=(key_hal, 1)
-            )
+        if mode_edit and not df_all.empty:
+            _mode_edit(df_all, df_f, jenis)
+        elif not df_all.empty:
+            total = len(df_f)
+            jumlah_halaman = max(1, -(-total // DATA_PER_HALAMAN))
+
+           
+            tanda = (total, tuple(df_f.index[:3]))
+            if st.session_state.get(f"_tanda_{jenis}") != tanda:
+                st.session_state[f"_tanda_{jenis}"] = tanda
+                st.session_state[key_hal] = 1
+            st.session_state[key_hal] = min(max(1, st.session_state[key_hal]), jumlah_halaman)
+            hal = st.session_state[key_hal]
+
+            if total == 0:
+                st.info("Tidak ada data yang cocok dengan filter.")
+            else:
+                awal = (hal - 1) * DATA_PER_HALAMAN
+                tampil = df_f.iloc[awal:awal + DATA_PER_HALAMAN].rename(columns=cfg["kolom"])
+                tampil.insert(0, "No", range(awal + 1, awal + len(tampil) + 1))
+                st.dataframe(tampil, use_container_width=True, hide_index=True)
+
+                p1, p2, p3 = st.columns([1, 2, 1])
+                p1.button(
+                    "‹ Sebelumnya", key=f"prev_{jenis}",
+                    disabled=hal <= 1, use_container_width=True,
+                    on_click=_ganti_halaman, args=(key_hal, -1)
+                )
+                keterangan = f"{total} data"
+                if total != len(df_all):
+                    keterangan = f"{total} dari {len(df_all)} data"
+                p2.markdown(
+                    f"<div style='text-align:center;padding-top:.45rem;'>"
+                    f"Halaman {hal} dari {jumlah_halaman} ({keterangan})</div>",
+                    unsafe_allow_html=True
+                )
+                p3.button(
+                    "Berikutnya ›", key=f"next_{jenis}",
+                    disabled=hal >= jumlah_halaman, use_container_width=True,
+                    on_click=_ganti_halaman, args=(key_hal, 1)
+                )
 
         st.divider()
 
@@ -870,7 +1084,7 @@ def _bagian_data(jenis):
             else:
                 st.info(
                     f"File **{file.name}** berisi {len(hasil)} data. "
-                    f"{cfg['judul']} saat ini ({total} data) akan diganti seluruhnya."
+                    f"{cfg['judul']} saat ini ({len(df_all)} data) akan diganti seluruhnya."
                 )
                 if st.button(
                     f"Ganti {cfg['judul']} dengan file ini",
@@ -883,7 +1097,6 @@ def _bagian_data(jenis):
                         st.error(f"Gagal menyimpan ke server: {e}")
                     else:
                         if jenis == "guru":
-                           
                             st.session_state.pop("data", None)
                         else:
                             st.session_state.data[jenis] = hasil
