@@ -905,7 +905,7 @@ def _mode_edit(df_all, df_f, jenis):
 
     b1, b2, _ = st.columns([1.3, 1, 3])
     simpan = b1.button(
-        "Hapus", type="primary", use_container_width=True,
+        "Simpan", type="primary", use_container_width=True,
         disabled=not (diubah or n_hapus), key=f"simpan_edit_{jenis}"
     )
     batal = b2.button("Batal", use_container_width=True, key=f"batal_edit_{jenis}")
