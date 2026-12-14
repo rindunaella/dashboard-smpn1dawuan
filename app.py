@@ -545,7 +545,7 @@ if "data" not in st.session_state:
     try:
         st.session_state.data = get_data()
     except Exception as e:
-        st.error(f"Tidak bisa terhubung ke Google Sheets: {e}")
+        st.error(f"Tidak bisa terhubung ke server (Apps Script/Firestore): {e}")
         st.stop()
 
 if "screen" not in st.session_state:
