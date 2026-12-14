@@ -299,6 +299,21 @@ def _cek_kapasitas(tugas, slot_hari):
     return pesan, total_slot, per_kelas, nama_kelas
 
 
+def _cek_bentrok_penugasan(df, guru_map, mapel, kelas_list):
+    """Cek apakah kelas + mapel yang mau ditambah sudah ada di tabel penugasan."""
+    ada = {
+        (_norm_kelas(r["Kelas"]), str(r["Mapel"])): r["Nama Guru"]
+        for _, r in df.iterrows()
+    }
+    pesan = []
+    for k in kelas_list:
+        label = ada.get((_norm_kelas(k), str(mapel)))
+        if label:
+            nama = (guru_map.get(label) or {}).get("nama", label)
+            pesan.append(f"Kelas {k} sudah ada pelajaran {mapel} ({nama}).")
+    return pesan
+
+
 def _df_kosong():
     return pd.DataFrame(columns=KOLOM).astype({"JP": "int64"})
 
@@ -478,54 +493,51 @@ def penugasan_guru():
         with st.expander(
             "➕ Tambah penugasan (bisa banyak kelas sekaligus)", expanded=True
         ):
-            with st.form("form_tambah_penugasan", clear_on_submit=True):
-                f1, f2 = st.columns(2)
-                f_guru = f1.selectbox("Nama Guru", list(guru_map))
-                f_mapel = f2.selectbox("Mapel", mapel_opsi)
+            st.session_state.setdefault("form_pen_ver", 0)
+            v = st.session_state.form_pen_ver
 
-                f3, f4 = st.columns([3, 1])
-                f_kelas = f3.multiselect(
-                    "Kelas (pilih satu atau lebih)", kelas_opsi
+            f1, f2 = st.columns(2)
+            f_guru = f1.selectbox("Nama Guru", list(guru_map), key=f"tp_guru_{v}")
+            f_mapel = f2.selectbox("Mapel", mapel_opsi, key=f"tp_mapel_{v}")
+
+            f3, f4 = st.columns([3, 1])
+            f_kelas = f3.multiselect(
+                "Kelas (pilih satu atau lebih)", kelas_opsi, key=f"tp_kelas_{v}"
+            )
+            f_jp = f4.number_input(
+                "JP per kelas", min_value=1, max_value=10, value=2, step=1,
+                key=f"tp_jp_{v}"
+            )
+
+            # Cek bentrok langsung saat kelas/mapel dipilih
+            bentrok = _cek_bentrok_penugasan(sekarang, guru_map, f_mapel, f_kelas)
+            if bentrok:
+                st.error(
+                    "⚠️ Jadwal bentrok:\n\n"
+                    + "\n".join(f"- {p}" for p in bentrok)
                 )
-                f_jp = f4.number_input(
-                    "JP per kelas", min_value=1, max_value=10, value=2, step=1
-                )
 
-                tambah = st.form_submit_button("Tambah ke tabel", type="primary")
-
-            if tambah:
-                if not f_kelas:
-                    st.error("Pilih minimal satu kelas.")
-                else:
-                    ada = {
-                        (r["Nama Guru"], r["Mapel"], _norm_kelas(r["Kelas"]))
-                        for _, r in sekarang.iterrows()
+            if st.button(
+                "Tambah ke tabel", type="primary",
+                disabled=not f_kelas or bool(bentrok),
+                key="btn_tambah_penugasan"
+            ):
+                baru = [
+                    {
+                        "Nama Guru": f_guru, "Mapel": f_mapel,
+                        "Kelas": k, "JP": int(f_jp),
                     }
-                    baru = [
-                        {
-                            "Nama Guru": f_guru, "Mapel": f_mapel,
-                            "Kelas": k, "JP": int(f_jp),
-                        }
-                        for k in f_kelas
-                        if (f_guru, f_mapel, _norm_kelas(k)) not in ada
-                    ]
-                    dilewati = len(f_kelas) - len(baru)
-
-                    if baru:
-                        gabung = _rapikan(pd.concat(
-                            [sekarang, pd.DataFrame(baru, columns=KOLOM)],
-                            ignore_index=True
-                        ))
-                        _ganti_tabel(
-                            gabung, guru_map,
-                            f"{len(baru)} baris ditambahkan"
-                            + (
-                                f", {dilewati} dilewati karena sudah ada."
-                                if dilewati else "."
-                            )
-                        )
-                    else:
-                        st.warning("Semua kelas yang dipilih sudah ada di tabel.")
+                    for k in f_kelas
+                ]
+                gabung = _rapikan(pd.concat(
+                    [sekarang, pd.DataFrame(baru, columns=KOLOM)],
+                    ignore_index=True
+                ))
+                st.session_state.form_pen_ver += 1   # kosongkan form setelah berhasil
+                if _ganti_tabel(
+                    gabung, guru_map, f"{len(baru)} baris ditambahkan."
+                ) is False:
+                    st.session_state.form_pen_ver -= 1
 
             if st.session_state.get("_info_tambah"):
                 st.success(st.session_state.pop("_info_tambah"))
@@ -552,15 +564,19 @@ def penugasan_guru():
         if tidak_lengkap:
             st.warning(f"{tidak_lengkap} baris belum lengkap dan akan dilewati.")
 
+        nama_kls = {t["kelas_n"]: t["kelas"] for t in tugas}
         dobel = [
-            f"{m} kelas {k}"
-            for (k, m, _), n in Counter(
-                (t["kelas_n"], t["mapel"], t["kode"]) for t in tugas
+            f"Kelas {nama_kls[k]} punya {n} baris pelajaran {m}."
+            for (k, m), n in Counter(
+                (t["kelas_n"], t["mapel"]) for t in tugas
             ).items()
             if n > 1
         ]
         if dobel:
-            st.warning("Penugasan ganda untuk: " + ", ".join(dobel))
+            st.error(
+                "⚠️ Jadwal bentrok di tabel penugasan:\n\n"
+                + "\n".join(f"- {p}" for p in dobel)
+            )
 
 
         if tugas:

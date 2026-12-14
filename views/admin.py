@@ -238,42 +238,6 @@ def grafik_beban_guru():
 
 
 
-def _norm_hari(hari):
-    return "".join(ch for ch in str(hari).lower() if ch.isalpha())
-
-
-def _norm_kelas(kelas):
-    v = str(kelas).upper().replace(" ", "")
-    for romawi, angka in (("VIII", "8"), ("VII", "7"), ("IX", "9")):
-        if v.startswith(romawi):
-            return angka + v[len(romawi):]
-    return v
-
-
-def _cek_bentrok(rows, hari, jam_ke, kelas, kode):
-
-    pesan = []
-    for r in rows:
-        if _norm_hari(r.get("hari")) != _norm_hari(hari):
-            continue
-        try:
-            if int(r.get("jam_ke")) != int(jam_ke):
-                continue
-        except (TypeError, ValueError):
-            continue
-
-        if _norm_kelas(r.get("kelas")) == _norm_kelas(kelas):
-            pesan.append(
-                f"Kelas {kelas} sudah ada pelajaran {r.get('mapel')} "
-                f"({r.get('guru')}) pada {hari} jam ke-{jam_ke}."
-            )
-        if str(r.get("kode")) == str(kode):
-            pesan.append(
-                f"{r.get('guru')} sudah mengajar {r.get('mapel')} di kelas "
-                f"{r.get('kelas')} pada {hari} jam ke-{jam_ke}."
-            )
-    return pesan
-
 def manajemen_jadwal():
 
     st.caption(
@@ -434,110 +398,6 @@ def manajemen_jadwal():
 
                     st.divider()
 
-   
-    # TAMBAH JADWAL
-    
-
-        with st.expander("➕ Tambah baris jadwal (1 JP)", expanded=False):
-
-            data = st.session_state.data
-            slots = data["master"].get("slots", {})
-
-            
-            a, b, c = st.columns(3)
-
-            hari = a.selectbox(
-                "Hari",
-                ["Senin", "Selasa", "Rabu", "Kamis", "Jum'at", "Sabtu"],
-                key="tj_hari"
-            )
-
-            slot_hari = next(
-                (v for k, v in slots.items() if _norm_hari(k) == _norm_hari(hari)),
-                []
-            )
-            peta_waktu = {int(s["jam_ke"]): s["waktu"] for s in slot_hari}
-            opsi_jam = sorted(peta_waktu)
-
-            if not opsi_jam:
-                st.warning(
-                    f"Belum ada data slot untuk hari {hari} di sheet Slot "
-                    "(atau data belum dimuat ulang)."
-                )
-                jam_ke = None
-                waktu = ""
-            else:
-                jam_ke = b.selectbox(
-                    "Jam ke",
-                    opsi_jam,
-                    key=f"tj_jam_{_norm_hari(hari)}"
-                )
-                waktu = peta_waktu[jam_ke]
-
-           
-            c.text_input(
-                "Waktu (otomatis)",
-                value=waktu,
-                disabled=True,
-                key=f"tj_waktu_{_norm_hari(hari)}_{jam_ke}"
-            )
-
-            kelas = st.selectbox("Kelas", data["master"]["kelas"], key="tj_kelas")
-
-            guru = st.selectbox(
-                "Guru",
-                data["guru"],
-                format_func=lambda x: f'{x["nama"]} ({x["kode"]})',
-                key="tj_guru"
-            )
-
-            mapel = st.selectbox(
-                "Mata pelajaran",
-                list(data["master"]["mapel_jp"].keys()),
-                key="tj_mapel"
-            )
-
-         
-            bentrok = []
-            if jam_ke is not None:
-                bentrok = _cek_bentrok(
-                    data["jadwal"], hari, jam_ke, kelas, guru["kode"]
-                )
-
-            if bentrok:
-                st.error(
-                    "⚠️ Jadwal bentrok:\n\n"
-                    + "\n".join(f"- {p}" for p in bentrok)
-                )
-
-            if st.button(
-                "Tambah Jadwal",
-                type="primary",
-                disabled=bool(bentrok) or jam_ke is None,
-                key="tj_tambah"
-            ):
-                data["jadwal"].append({
-                    "hari": hari,
-                    "waktu": waktu,
-                    "kelas": kelas,
-                    "nip": guru["nip"],
-                    "guru": guru["nama"],
-                    "mapel": mapel,
-                    "jam_ke": int(jam_ke),
-                    "kode": int(guru["kode"])
-                })
-
-                try:
-                    with st.spinner("Menyimpan jadwal..."):
-                        simpan_jadwal(data["jadwal"])
-                except Exception as e:
-                  
-                    data["jadwal"].pop()
-                    st.error(f"Gagal menyimpan ke server: {e}")
-                else:
-                    st.toast("Jadwal berhasil ditambahkan.")
-                    st.rerun()
-
     _tombol_unduh()
 
 
@@ -648,23 +508,6 @@ def _tombol_unduh():
         return
 
     st.divider()
-
-    output = BytesIO()
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        df_all.to_excel(
-            writer,
-            index=False,
-            sheet_name="Jadwal Pelajaran"
-        )
-
-    st.download_button(
-        label="Unduh Seluruh Jadwal (Excel)",
-        data=output.getvalue(),
-        file_name="Jadwal_Pelajaran_SMPN_1_Dawuan.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        use_container_width=True
-    )
-
     excel_kbm = buat_excel_jadwal_kbm(
         jadwal=st.session_state.data["jadwal"],
         guru=st.session_state.data["guru"],
