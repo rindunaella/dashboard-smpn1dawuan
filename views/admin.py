@@ -238,6 +238,198 @@ def grafik_beban_guru():
 
 
 
+HARI_URUT = ["Senin", "Selasa", "Rabu", "Kamis", "Jum'at", "Sabtu"]
+
+
+def _norm_hari(hari):
+    return "".join(ch for ch in str(hari).lower() if ch.isalpha())
+
+
+def _norm_kelas(kelas):
+    v = str(kelas).upper().replace(" ", "")
+    for romawi, angka in (("VIII", "8"), ("VII", "7"), ("IX", "9")):
+        if v.startswith(romawi):
+            return angka + v[len(romawi):]
+    return v
+
+
+def _cek_bentrok_jadwal(rows):
+    """Cari kelas atau guru yang punya 2 jadwal di hari dan jam yang sama."""
+    pesan, kelas_isi, guru_isi = [], {}, {}
+    for r in rows:
+        try:
+            jam = int(r.get("jam_ke"))
+        except (TypeError, ValueError):
+            continue
+        hari = r.get("hari", "")
+        k_kelas = (_norm_hari(hari), jam, _norm_kelas(r.get("kelas", "")))
+        k_guru = (_norm_hari(hari), jam, _kode_str(r.get("kode")))
+        if k_kelas in kelas_isi:
+            lama = kelas_isi[k_kelas]
+            pesan.append(
+                f"Kelas {r.get('kelas')} sudah ada pelajaran {lama.get('mapel')} "
+                f"({lama.get('guru')}) pada {hari} jam ke-{jam}."
+            )
+        else:
+            kelas_isi[k_kelas] = r
+        if k_guru in guru_isi:
+            lama = guru_isi[k_guru]
+            pesan.append(
+                f"{r.get('guru')} sudah mengajar {lama.get('mapel')} di kelas "
+                f"{lama.get('kelas')} pada {hari} jam ke-{jam}."
+            )
+        else:
+            guru_isi[k_guru] = r
+    return pesan
+
+
+def _edit_jadwal(rows, idx_tampil):
+    """Tabel jadwal yang bisa diubah per baris, dengan kolom Hapus."""
+    data = st.session_state.data
+    master = data.get("master", {})
+    st.session_state.setdefault("ver_edit_jadwal", 0)
+
+    if not idx_tampil:
+        st.info("Tidak ada jadwal yang cocok dengan filter.")
+        return
+
+    # Slot per hari: nama hari resmi -> {jam_ke: waktu}
+    slots = master.get("slots", {}) or {}
+    slot_hari = {}
+    for nama, daftar in slots.items():
+        slot_hari[_norm_hari(nama)] = (
+            nama, {int(x["jam_ke"]): x["waktu"] for x in daftar}
+        )
+    urut = {_norm_hari(h): i for i, h in enumerate(HARI_URUT)}
+    hari_opsi = [v[0] for k, v in sorted(slot_hari.items(), key=lambda kv: urut.get(kv[0], 99))]
+    jam_opsi = sorted({j for _, peta in slot_hari.values() for j in peta})
+
+    kelas_opsi = list(master.get("kelas") or sorted({str(r.get("kelas", "")) for r in rows}))
+    kelas_resmi = {_norm_kelas(k): k for k in kelas_opsi}
+    guru_map = {
+        f'{g.get("nama", "")} ({g.get("kode", "")})': g
+        for g in data.get("guru", []) if str(g.get("nama", "")).strip()
+    }
+    label_per_kode = {_kode_str(g.get("kode")): lab for lab, g in guru_map.items()}
+    mapel_opsi = list((master.get("mapel_jp") or {}).keys()) or sorted(
+        {str(r.get("mapel", "")) for r in rows if r.get("mapel")}
+    )
+
+    def _baris(r):
+        hk = _norm_hari(r.get("hari", ""))
+        return {
+            "Hapus": False,
+            "Hari": slot_hari.get(hk, (r.get("hari", ""), {}))[0],
+            "Jam ke": int(r.get("jam_ke", 0) or 0),
+            "Waktu": r.get("waktu", ""),
+            "Kelas": kelas_resmi.get(_norm_kelas(r.get("kelas", "")), r.get("kelas", "")),
+            "Guru": label_per_kode.get(_kode_str(r.get("kode")), r.get("guru", "")),
+            "Mapel": r.get("mapel", ""),
+        }
+
+    awal = pd.DataFrame([_baris(rows[i]) for i in idx_tampil], index=idx_tampil)
+
+    edited = st.data_editor(
+        awal,
+        key=f"editor_jadwal_{st.session_state['ver_edit_jadwal']}_{hash(tuple(idx_tampil))}",
+        hide_index=True,
+        use_container_width=True,
+        num_rows="fixed",
+        disabled=["Waktu"],
+        column_config={
+            "Hapus": st.column_config.CheckboxColumn("Hapus", default=False, width="small"),
+            "Hari": st.column_config.SelectboxColumn("Hari", options=hari_opsi, required=True),
+            "Jam ke": st.column_config.SelectboxColumn("Jam ke", options=jam_opsi, required=True),
+            "Waktu": st.column_config.TextColumn("Waktu (otomatis)"),
+            "Kelas": st.column_config.SelectboxColumn("Kelas", options=kelas_opsi, required=True),
+            "Guru": st.column_config.SelectboxColumn("Guru", options=list(guru_map), required=True),
+            "Mapel": st.column_config.SelectboxColumn("Mapel", options=mapel_opsi, required=True),
+        },
+    )
+
+    kolom = ["Hari", "Jam ke", "Kelas", "Guru", "Mapel"]
+    hapus = edited["Hapus"].fillna(False).astype(bool)
+    diubah = [
+        i for i in edited.index
+        if not hapus[i] and any(
+            str(edited.at[i, k]) != str(awal.at[i, k]) for k in kolom
+        )
+    ]
+    n_hapus = int(hapus.sum())
+    st.caption(f"{len(diubah)} baris diubah, {n_hapus} baris akan dihapus.")
+
+    b1, b2, _ = st.columns([1.3, 1, 3])
+    simpan = b1.button(
+        "Simpan", type="primary", use_container_width=True,
+        disabled=not (diubah or n_hapus), key="simpan_edit_jadwal"
+    )
+    if b2.button("Batal", use_container_width=True, key="batal_edit_jadwal"):
+        st.session_state["mode_edit_jadwal"] = False
+        st.session_state["ver_edit_jadwal"] += 1
+        st.rerun()
+
+    if not simpan:
+        return
+
+    err, baru, hasil_ubah = [], [], []
+    for i, r in enumerate(rows):
+        if i not in edited.index:
+            baru.append(r)
+            continue
+        if hapus[i]:
+            continue
+        e = edited.loc[i]
+        if i not in diubah:
+            baru.append(r)
+            continue
+        hk = _norm_hari(e["Hari"])
+        try:
+            jam = int(e["Jam ke"])
+        except (TypeError, ValueError):
+            jam = None
+        waktu = slot_hari.get(hk, ("", {}))[1].get(jam)
+        g = guru_map.get(e["Guru"])
+        if waktu is None:
+            err.append(f"{e['Hari']} jam ke-{e['Jam ke']} tidak ada di data slot.")
+            continue
+        if g is None:
+            err.append(f"Guru {e['Guru']} tidak ditemukan di Data Guru.")
+            continue
+        baris_baru = {
+            "hari": e["Hari"], "waktu": waktu, "kelas": e["Kelas"],
+            "nip": g.get("nip", ""), "guru": g.get("nama", ""),
+            "mapel": e["Mapel"], "jam_ke": jam, "kode": int(g["kode"]),
+        }
+        baru.append(baris_baru)
+        hasil_ubah.append(baris_baru)
+
+    # Baris yang diubah dicek terakhir, supaya pesan bentrok menyebut baris itu
+    id_ubah = {id(r) for r in hasil_ubah}
+    err += _cek_bentrok_jadwal(
+        [r for r in baru if id(r) not in id_ubah] + hasil_ubah
+    )
+    if err:
+        st.error(
+            "⚠️ Perubahan tidak disimpan:\n\n"
+            + "\n".join(f"- {x}" for x in err[:10])
+            + (f"\n- ...dan {len(err) - 10} masalah lain." if len(err) > 10 else "")
+        )
+        return
+
+    try:
+        with st.spinner("Menyimpan jadwal..."):
+            simpan_jadwal(baru)
+    except Exception as ex:
+        st.error(f"Gagal menyimpan ke server: {ex}")
+        return
+
+    data["jadwal"] = baru
+    st.session_state["mode_edit_jadwal"] = False
+    st.session_state["ver_edit_jadwal"] += 1
+    st.toast(f"Jadwal disimpan: {len(diubah)} diubah, {n_hapus} dihapus.")
+    st.rerun()
+
+
 def manajemen_jadwal():
 
     st.caption(
@@ -258,7 +450,17 @@ def manajemen_jadwal():
 
     with st.container(border=True, key="card_daftar_jadwal"):
 
-        st.markdown("### Daftar Jadwal")
+        st.session_state.setdefault("mode_edit_jadwal", False)
+        mode_edit = st.session_state["mode_edit_jadwal"]
+        judul_col, edit_col = st.columns([4, 1])
+        judul_col.markdown("### Daftar Jadwal")
+        if edit_col.button(
+            "✖ Tutup edit" if mode_edit else "Edit",
+            key="toggle_edit_jadwal", use_container_width=True,
+            disabled=not rows
+        ):
+            st.session_state["mode_edit_jadwal"] = not mode_edit
+            st.rerun()
 
         if not rows:
             st.info("Belum ada jadwal.")
@@ -279,7 +481,15 @@ def manajemen_jadwal():
             if st.session_state.get("filter_kelas_manajemen", "Semua") not in kelas_opsi:
                 st.session_state["filter_kelas_manajemen"] = "Semua"
 
-            f1, f2, f3 = st.columns([2, 1, 1])
+            urut_h = {_norm_hari(h): i for i, h in enumerate(HARI_URUT)}
+            hari_opsi = ["Semua"] + sorted(
+                {str(r.get("hari", "")) for r in rows if r.get("hari")},
+                key=lambda h: urut_h.get(_norm_hari(h), 99)
+            )
+            if st.session_state.get("filter_hari_manajemen", "Semua") not in hari_opsi:
+                st.session_state["filter_hari_manajemen"] = "Semua"
+
+            f1, f2, f4, f3 = st.columns([2, 1, 1, 1])
 
             pilih_guru = f1.selectbox(
                 "Filter nama guru",
@@ -291,20 +501,29 @@ def manajemen_jadwal():
                 kelas_opsi,
                 key="filter_kelas_manajemen"
             )
+            pilih_hari = f4.selectbox(
+                "Filter hari",
+                hari_opsi,
+                key="filter_hari_manajemen"
+            )
 
             
             hasil = [
                 (idx, row) for idx, row in enumerate(rows)
                 if (pilih_guru == "Semua" or str(row.get("guru", "")) == pilih_guru)
                 and (pilih_kelas == "Semua" or str(row.get("kelas", "")) == pilih_kelas)
+                and (pilih_hari == "Semua" or str(row.get("hari", "")) == pilih_hari)
             ]
 
-          
+            if mode_edit:
+                _edit_jadwal(rows, [idx for idx, _ in hasil])
+
+        if rows and not mode_edit:
             per_halaman = 10
             jumlah_halaman = max(1, -(-len(hasil) // per_halaman))
 
            
-            tanda = (pilih_guru, pilih_kelas)
+            tanda = (pilih_guru, pilih_kelas, pilih_hari)
             if st.session_state.get("_tanda_filter_manajemen") != tanda:
                 st.session_state["_tanda_filter_manajemen"] = tanda
                 st.session_state["halaman_manajemen"] = 1
